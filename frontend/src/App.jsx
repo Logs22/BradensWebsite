@@ -35,6 +35,8 @@ const CLIENT_GALLERIES_QUERY = `*[_type == "clientGallery"] | order(date desc, _
 const SERVICES_QUERY = `*[_type == "service"] | order(order asc, _createdAt asc) { _id, title, description, features, price, image, photos }`
 const SERVICES_PAGE_QUERY = `*[_type == "servicesPage"][0]{ title, subtitle }`
 const FILM_PAGE_QUERY = `*[_type in ["filmPage", "portfolioPage"]][0]{ title, subtitle, homeHeading, homeSubtitle }`
+const TRAVEL_QUERY = `*[_type == "travelImage"] | order(_createdAt desc) { _id, title, image, photos, caption, category, _createdAt }`
+const TRAVEL_PAGE_QUERY = `*[_type == "travelPage"][0]{ title, subtitle }`
 const CONTACT_QUERY = `*[_type == "contact"][0]{ location, phone, email, instagram, instagramUrl, responseTime, bookingNotice, web3FormsAccessKey }`
 
 // ── HELPER: FORMAT DISPLAY DATE ─────────────────────────────────────────
@@ -95,6 +97,261 @@ function renderBioText(bio) {
   return <p>{String(bio)}</p>
 }
 
+// ── HELPER: PRELOAD SANITY IMAGE ────────────────────────────────────────
+function preloadSanityImage(source) {
+  if (!source) return
+  try {
+    const img = new Image()
+    img.src = urlFor(source).width(2000).auto('format').fit('max').quality(85).url()
+  } catch (err) {}
+}
+
+// ── HELPER: FLATTEN PHOTO DOCUMENTS ─────────────────────────────────────
+function flattenPhotoDocs(data) {
+  const list = Array.isArray(data) ? data : []
+  const flattened = []
+  list.forEach((doc) => {
+    if (Array.isArray(doc.photos) && doc.photos.length > 0) {
+      const hasIndividuallyFeatured = doc.photos.some((p) => p.featured === true)
+
+      doc.photos.forEach((photo, pIdx) => {
+        const isFeatured = hasIndividuallyFeatured
+          ? photo.featured === true
+          : Boolean(doc.featured)
+
+        flattened.push({
+          _id: `${doc._id}-${photo._key || pIdx}`,
+          title: photo.caption || doc.title,
+          image: photo,
+          category: doc.category,
+          featured: isFeatured,
+          caption: photo.caption || doc.caption,
+          _createdAt: doc._createdAt,
+        })
+      })
+    }
+    if (doc.image) {
+      flattened.push({
+        _id: doc._id,
+        title: doc.title,
+        image: doc.image,
+        category: doc.category,
+        featured: Boolean(doc.featured),
+        caption: doc.caption,
+        _createdAt: doc._createdAt,
+      })
+    }
+  })
+  return flattened
+}
+
+// ── SHARED GALLERY PAGE (USED BY FILM & TRAVEL) ─────────────────────────
+function PhotoGalleryPage({
+  title,
+  subtitle,
+  items,
+  filters,
+  activeFilter,
+  onSelectFilter,
+  emptyMessage,
+  imageAltFallback,
+  onTouchStart,
+  makeTouchEnd,
+}) {
+  const [lightboxIdx, setLightboxIdx] = useState(null)
+
+  useEffect(() => {
+    setLightboxIdx(null)
+  }, [activeFilter, items])
+
+  useEffect(() => {
+    if (lightboxIdx !== null) {
+      document.body.style.overflow = 'hidden'
+    } else {
+      document.body.style.overflow = ''
+    }
+    return () => {
+      document.body.style.overflow = ''
+    }
+  }, [lightboxIdx])
+
+  useEffect(() => {
+    if (lightboxIdx === null || !items?.length) return
+
+    const handleKeyDown = (e) => {
+      if (e.key === 'ArrowLeft') {
+        e.preventDefault()
+        setLightboxIdx((prev) => (prev > 0 ? prev - 1 : items.length - 1))
+      } else if (e.key === 'ArrowRight') {
+        e.preventDefault()
+        setLightboxIdx((prev) => (prev < items.length - 1 ? prev + 1 : 0))
+      } else if (e.key === 'Escape') {
+        e.preventDefault()
+        setLightboxIdx(null)
+      }
+    }
+
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [lightboxIdx, items])
+
+  useEffect(() => {
+    if (lightboxIdx === null || !items?.length) return
+    const len = items.length
+    if (len <= 1) return
+
+    const indices = [
+      (lightboxIdx + 1) % len,
+      (lightboxIdx + 2) % len,
+      (lightboxIdx - 1 + len) % len,
+    ]
+    indices.forEach((idx) => {
+      if (items[idx]?.image) {
+        preloadSanityImage(items[idx].image)
+      }
+    })
+  }, [lightboxIdx, items])
+
+  return (
+    <div className="pt-24 pb-16 bg-white min-h-screen w-full overflow-x-hidden">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 min-w-0 w-full">
+        <div className="text-center mb-12 sm:mb-16 min-w-0 w-full">
+          <h1 className="text-4xl sm:text-5xl lg:text-6xl font-light mb-4 tracking-wide break-words text-slate-900">
+            {title}
+          </h1>
+          <p className="text-gray-600 text-base sm:text-lg font-light whitespace-pre-line break-words">
+            {subtitle}
+          </p>
+        </div>
+
+        {filters.length > 1 && (
+          <div className="flex flex-wrap justify-center gap-2.5 sm:gap-4 mb-12">
+            {filters.map(({ id, label }) => (
+              <button
+                key={id}
+                onClick={() => onSelectFilter(id)}
+                className={`px-4 sm:px-6 py-2 rounded-full text-xs sm:text-sm tracking-wide transition-colors cursor-pointer ${
+                  activeFilter === id
+                    ? 'bg-[#CDEDF6] text-slate-900'
+                    : 'bg-gray-100 text-gray-700 hover:bg-[#CDEDF6] hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        )}
+
+        {items.length === 0 ? (
+          <p className="text-center text-gray-500 py-20">{emptyMessage}</p>
+        ) : (
+          <div className="columns-1 sm:columns-2 lg:columns-3 gap-6">
+            {items.map((item, idx) => (
+              <div
+                key={item._id}
+                onClick={() => setLightboxIdx(idx)}
+                className="break-inside-avoid mb-6 group cursor-pointer overflow-hidden rounded shadow-sm hover:shadow-md transition-all bg-black/5"
+              >
+                {item.image && (
+                  <img
+                    src={urlFor(item.image).width(800).auto('format').fit('max').quality(85).url()}
+                    alt={item.title || imageAltFallback}
+                    className="w-full h-auto object-contain block transition-transform duration-700 group-hover:scale-[1.02]"
+                    loading="lazy"
+                  />
+                )}
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Fullscreen Lightbox */}
+      {lightboxIdx !== null && items[lightboxIdx] && (
+        <div
+          style={{ zIndex: 9999 }}
+          className="fixed inset-0 bg-black/95 flex items-center justify-center p-2 md:p-4 select-none cursor-pointer"
+          onClick={() => setLightboxIdx(null)}
+          onTouchStart={onTouchStart}
+          onTouchEnd={makeTouchEnd(
+            () => setLightboxIdx((prev) => (prev < items.length - 1 ? prev + 1 : 0)),
+            () => setLightboxIdx((prev) => (prev > 0 ? prev - 1 : items.length - 1))
+          )}
+        >
+          <button
+            onClick={() => setLightboxIdx(null)}
+            className="absolute top-4 right-4 z-30 bg-white/10 hover:bg-white/25 text-white w-11 h-11 flex items-center justify-center rounded-full backdrop-blur-md transition-all text-xl cursor-pointer"
+            title="Close (Esc)"
+          >
+            ✕
+          </button>
+
+          {items.length > 1 && (
+            <>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setLightboxIdx((prev) => (prev > 0 ? prev - 1 : items.length - 1))
+                }}
+                className="absolute left-2 md:left-6 top-1/2 -translate-y-1/2 z-30 bg-white/10 hover:bg-white/30 text-white w-12 h-12 md:w-14 md:h-14 flex items-center justify-center rounded-full backdrop-blur-md transition-all text-2xl md:text-3xl cursor-pointer"
+                title="Previous"
+              >
+                ‹
+              </button>
+              <button
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setLightboxIdx((prev) => (prev < items.length - 1 ? prev + 1 : 0))
+                }}
+                className="absolute right-2 md:right-6 top-1/2 -translate-y-1/2 z-30 bg-white/10 hover:bg-white/30 text-white w-12 h-12 md:w-14 md:h-14 flex items-center justify-center rounded-full backdrop-blur-md transition-all text-2xl md:text-3xl cursor-pointer"
+                title="Next"
+              >
+                ›
+              </button>
+            </>
+          )}
+
+          <div
+            className="relative flex flex-col items-center justify-center max-w-full max-h-full"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <img
+              src={urlFor(items[lightboxIdx].image).width(2000).auto('format').fit('max').quality(85).url()}
+              alt=""
+              className="max-h-[94vh] max-w-[96vw] w-auto h-auto object-contain rounded-sm shadow-2xl transition-opacity duration-150"
+              decoding="async"
+              loading="eager"
+            />
+            {(items[lightboxIdx].title || items[lightboxIdx].caption) && (
+              <div className="text-center mt-3 space-y-1">
+                {items[lightboxIdx].title && (
+                  <p className="text-white/90 text-sm font-light tracking-wide">
+                    {items[lightboxIdx].title}
+                  </p>
+                )}
+                {items[lightboxIdx].caption && (
+                  <p className="text-white/70 text-xs font-light">
+                    {items[lightboxIdx].caption}
+                  </p>
+                )}
+              </div>
+            )}
+          </div>
+
+          {items.length > 1 && (
+            <div
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-black/60 backdrop-blur-md px-4 py-1.5 rounded-full text-white/90 text-xs font-light tracking-widest uppercase"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {lightboxIdx + 1} / {items.length}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 // ── MAIN APP COMPONENT ──────────────────────────────────────────────────
 function App() {
   const location = useLocation()
@@ -104,10 +361,13 @@ function App() {
   const [filteredPortfolio, setFilteredPortfolio] = useState([])
   const [activeFilter, setActiveFilter] = useState('all')
 
+  const [travel, setTravel] = useState([])
+  const [filteredTravel, setFilteredTravel] = useState([])
+  const [activeTravelFilter, setActiveTravelFilter] = useState('all')
+
   const [clientGalleries, setClientGalleries] = useState([])
   const [activeModalGallery, setActiveModalGallery] = useState(null)
   const [lightboxIndex, setLightboxIndex] = useState(null)
-  const [portfolioLightboxIndex, setPortfolioLightboxIndex] = useState(null)
   const [generalLightbox, setGeneralLightbox] = useState(null)
   const [heroSlideIndex, setHeroSlideIndex] = useState(0)
   const [featuredLightboxIndex, setFeaturedLightboxIndex] = useState(null)
@@ -115,6 +375,7 @@ function App() {
   const [services, setServices] = useState([])
   const [servicesPage, setServicesPage] = useState(null)
   const [filmPage, setFilmPage] = useState(null)
+  const [travelPage, setTravelPage] = useState(null)
   const [clientsPage, setClientsPage] = useState(null)
   const [contact, setContact] = useState(null)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false)
@@ -153,7 +414,7 @@ function App() {
 
   // Lock body scroll when modal or lightbox is open
   useEffect(() => {
-    if (activeModalGallery || lightboxIndex !== null || portfolioLightboxIndex !== null || generalLightbox !== null || featuredLightboxIndex !== null) {
+    if (activeModalGallery || lightboxIndex !== null || generalLightbox !== null || featuredLightboxIndex !== null) {
       document.body.style.overflow = 'hidden'
     } else {
       document.body.style.overflow = ''
@@ -161,7 +422,7 @@ function App() {
     return () => {
       document.body.style.overflow = ''
     }
-  }, [activeModalGallery, lightboxIndex, portfolioLightboxIndex, generalLightbox, featuredLightboxIndex])
+  }, [activeModalGallery, lightboxIndex, generalLightbox, featuredLightboxIndex])
 
   // Keyboard navigation for client gallery lightbox
   useEffect(() => {
@@ -183,27 +444,6 @@ function App() {
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [lightboxIndex, activeModalGallery])
-
-  // Keyboard navigation for portfolio lightbox
-  useEffect(() => {
-    if (portfolioLightboxIndex === null || !filteredPortfolio?.length) return
-
-    const handleKeyDown = (e) => {
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault()
-        setPortfolioLightboxIndex((prev) => (prev > 0 ? prev - 1 : filteredPortfolio.length - 1))
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault()
-        setPortfolioLightboxIndex((prev) => (prev < filteredPortfolio.length - 1 ? prev + 1 : 0))
-      } else if (e.key === 'Escape') {
-        e.preventDefault()
-        setPortfolioLightboxIndex(null)
-      }
-    }
-
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [portfolioLightboxIndex, filteredPortfolio])
 
   // Keyboard navigation for general lightbox (About photos & Service sample work)
   useEffect(() => {
@@ -257,15 +497,6 @@ function App() {
     }
   }
 
-  // Preload a single Sanity image URL into browser cache
-  const preloadSanityImage = (source) => {
-    if (!source) return
-    try {
-      const img = new Image()
-      img.src = urlFor(source).width(2000).auto('format').fit('max').quality(85).url()
-    } catch (err) {}
-  }
-
   // Preload first 5 images when client gallery modal opens
   useEffect(() => {
     if (!activeModalGallery?.photos?.length) return
@@ -289,24 +520,6 @@ function App() {
     indices.forEach((idx) => preloadSanityImage(photos[idx]))
   }, [lightboxIndex, activeModalGallery])
 
-  // Preload adjacent images in film / portfolio lightbox
-  useEffect(() => {
-    if (portfolioLightboxIndex === null || !filteredPortfolio?.length) return
-    const len = filteredPortfolio.length
-    if (len <= 1) return
-
-    const indices = [
-      (portfolioLightboxIndex + 1) % len,
-      (portfolioLightboxIndex + 2) % len,
-      (portfolioLightboxIndex - 1 + len) % len,
-    ]
-    indices.forEach((idx) => {
-      if (filteredPortfolio[idx]?.image) {
-        preloadSanityImage(filteredPortfolio[idx].image)
-      }
-    })
-  }, [portfolioLightboxIndex, filteredPortfolio])
-
   // Preload adjacent images in general lightbox (About / Services)
   useEffect(() => {
     if (!generalLightbox?.photos?.length || generalLightbox.index === null) return
@@ -325,15 +538,17 @@ function App() {
   useEffect(() => {
     const fetchSanityData = async () => {
       try {
-        const [heroData, aboutData, portfolioData, clientData, servicesData, contactData, servicesPageData, filmPageData, clientsPageData] = await Promise.all([
+        const [heroData, aboutData, portfolioData, travelData, clientData, servicesData, contactData, servicesPageData, filmPageData, travelPageData, clientsPageData] = await Promise.all([
           client.fetch(HERO_QUERY),
           client.fetch(ABOUT_QUERY),
           client.fetch(PORTFOLIO_QUERY),
+          client.fetch(TRAVEL_QUERY),
           client.fetch(CLIENT_GALLERIES_QUERY),
           client.fetch(SERVICES_QUERY),
           client.fetch(CONTACT_QUERY),
           client.fetch(SERVICES_PAGE_QUERY),
           client.fetch(FILM_PAGE_QUERY),
+          client.fetch(TRAVEL_PAGE_QUERY),
           client.fetch(CLIENTS_PAGE_QUERY),
         ])
 
@@ -349,42 +564,15 @@ function App() {
         }
 
         if (portfolioData) {
-          const list = Array.isArray(portfolioData) ? portfolioData : []
-          const flattened = []
-          list.forEach((doc) => {
-            if (Array.isArray(doc.photos) && doc.photos.length > 0) {
-              const hasIndividuallyFeatured = doc.photos.some((p) => p.featured === true)
-
-              doc.photos.forEach((photo, pIdx) => {
-                const isFeatured = hasIndividuallyFeatured
-                  ? photo.featured === true
-                  : Boolean(doc.featured)
-
-                flattened.push({
-                  _id: `${doc._id}-${photo._key || pIdx}`,
-                  title: photo.caption || doc.title,
-                  image: photo,
-                  category: doc.category,
-                  featured: isFeatured,
-                  caption: photo.caption || doc.caption,
-                  _createdAt: doc._createdAt,
-                })
-              })
-            }
-            if (doc.image) {
-              flattened.push({
-                _id: doc._id,
-                title: doc.title,
-                image: doc.image,
-                category: doc.category,
-                featured: Boolean(doc.featured),
-                caption: doc.caption,
-                _createdAt: doc._createdAt,
-              })
-            }
-          })
+          const flattened = flattenPhotoDocs(portfolioData)
           setPortfolio(flattened)
           setFilteredPortfolio(flattened)
+        }
+
+        if (travelData) {
+          const flattened = flattenPhotoDocs(travelData)
+          setTravel(flattened)
+          setFilteredTravel(flattened)
         }
 
         if (clientData) {
@@ -395,6 +583,7 @@ function App() {
         if (servicesData) setServices(servicesData)
         if (servicesPageData) setServicesPage(servicesPageData)
         if (filmPageData) setFilmPage(filmPageData)
+        if (travelPageData) setTravelPage(travelPageData)
         if (clientsPageData) setClientsPage(clientsPageData)
         if (contactData) setContact(contactData)
 
@@ -436,6 +625,31 @@ function App() {
     } else {
       setFilteredPortfolio(
         portfolio.filter(item => item.category && item.category.toLowerCase() === category.toLowerCase())
+      )
+    }
+  }
+
+  const filterTravel = (category) => {
+    setActiveTravelFilter(category)
+    if (category === 'all') {
+      setFilteredTravel(travel)
+    } else if (category === '35mm') {
+      setFilteredTravel(
+        travel.filter((item) => {
+          const cat = item.category?.toLowerCase() || ''
+          return cat === '35mm' || cat.includes('35mm')
+        })
+      )
+    } else if (category === '120') {
+      setFilteredTravel(
+        travel.filter((item) => {
+          const cat = item.category?.toLowerCase() || ''
+          return cat === '120' || cat.includes('120') || cat.includes('medium')
+        })
+      )
+    } else {
+      setFilteredTravel(
+        travel.filter((item) => item.category && item.category.toLowerCase() === category.toLowerCase())
       )
     }
   }
@@ -599,7 +813,7 @@ function App() {
     return location.pathname === `/${path}`
   }
 
-  const navPages = ['home', 'film', 'clients', 'about', 'services', 'contact']
+  const navPages = ['home', 'film', 'travel', 'clients', 'about', 'services', 'contact']
 
   return (
     <div className="bg-white min-h-screen w-full overflow-x-hidden">
@@ -1026,153 +1240,55 @@ function App() {
 
         {/* ── FILM PAGE ─────────────────────────────────────────────────── */}
         <Route path="/film" element={
-          <div className="pt-24 pb-16 bg-white min-h-screen w-full overflow-x-hidden">
-            <div className="max-w-7xl mx-auto px-4 sm:px-6 min-w-0 w-full">
-              <div className="text-center mb-12 sm:mb-16 min-w-0 w-full">
-                <h1 className="text-4xl sm:text-5xl lg:text-6xl font-light mb-4 tracking-wide break-words text-slate-900">
-                  {filmPage?.title || 'Film Photography'}
-                </h1>
-                <p className="text-gray-600 text-base sm:text-lg font-light whitespace-pre-line break-words">
-                  {filmPage?.subtitle || 'A curated collection of analog moments captured on 35mm and medium format film.'}
-                </p>
-              </div>
+          <PhotoGalleryPage
+            title={filmPage?.title || 'Film Photography'}
+            subtitle={filmPage?.subtitle || 'A curated collection of analog moments captured on 35mm and medium format film.'}
+            items={filteredPortfolio}
+            filters={[
+              { id: 'all', label: 'All Film' },
+              { id: '35mm', label: '35mm Film' },
+              { id: '120', label: '120 Medium Format' },
+              ...(portfolio.some(p => p.category?.toLowerCase() === 'film') ? [{ id: 'film', label: 'General Film' }] : []),
+              ...(portfolio.some(p => ['weddings', 'portraits', 'events', 'sporting events'].includes(p.category?.toLowerCase())) ? [{ id: 'other', label: 'Other Work' }] : []),
+            ]}
+            activeFilter={activeFilter}
+            onSelectFilter={(id) => {
+              if (id === 'other') {
+                setActiveFilter('other')
+                setFilteredPortfolio(portfolio.filter(item => ['weddings', 'portraits', 'events', 'sporting events'].includes(item.category?.toLowerCase())))
+              } else {
+                filterPortfolio(id)
+              }
+            }}
+            emptyMessage="No film photos in this category yet."
+            imageAltFallback="Film photography"
+            onTouchStart={handleTouchStart}
+            makeTouchEnd={handleTouchEnd}
+          />
+        } />
 
-              <div className="flex flex-wrap justify-center gap-2.5 sm:gap-4 mb-12">
-                {[
-                  { id: 'all', label: 'All Film' },
-                  { id: '35mm', label: '35mm Film' },
-                  { id: '120', label: '120 Medium Format' },
-                  ...(portfolio.some(p => p.category?.toLowerCase() === 'film') ? [{ id: 'film', label: 'General Film' }] : []),
-                  ...(portfolio.some(p => ['weddings', 'portraits', 'events', 'sporting events'].includes(p.category?.toLowerCase())) ? [{ id: 'other', label: 'Other Work' }] : []),
-                ].map(({ id, label }) => (
-                  <button
-                    key={id}
-                    onClick={() => {
-                      if (id === 'other') {
-                        setActiveFilter('other')
-                        setFilteredPortfolio(portfolio.filter(item => ['weddings', 'portraits', 'events', 'sporting events'].includes(item.category?.toLowerCase())))
-                      } else {
-                        filterPortfolio(id)
-                      }
-                    }}
-                    className={`px-4 sm:px-6 py-2 rounded-full text-xs sm:text-sm tracking-wide transition-colors cursor-pointer ${
-                      activeFilter === id
-                        ? 'bg-[#CDEDF6] text-slate-900'
-                        : 'bg-gray-100 text-gray-700 hover:bg-[#CDEDF6] hover:text-slate-900'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-
-              {filteredPortfolio.length === 0 ? (
-                <p className="text-center text-gray-500 py-20">No film photos in this category yet.</p>
-              ) : (
-                <div className="columns-1 sm:columns-2 lg:columns-3 gap-6">
-                  {filteredPortfolio.map((item, idx) => (
-                    <div
-                      key={item._id}
-                      onClick={() => setPortfolioLightboxIndex(idx)}
-                      className="break-inside-avoid mb-6 group cursor-pointer overflow-hidden rounded shadow-sm hover:shadow-md transition-all bg-black/5"
-                    >
-                      {item.image && (
-                        <img
-                          src={urlFor(item.image).width(800).auto('format').fit('max').quality(85).url()}
-                          alt={item.title || 'Film photography'}
-                          className="w-full h-auto object-contain block transition-transform duration-700 group-hover:scale-[1.02]"
-                          loading="lazy"
-                        />
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-
-            {/* Portfolio Fullscreen Lightbox */}
-            {portfolioLightboxIndex !== null && filteredPortfolio[portfolioLightboxIndex] && (
-              <div
-                style={{ zIndex: 9999 }}
-                className="fixed inset-0 bg-black/95 flex items-center justify-center p-2 md:p-4 select-none cursor-pointer"
-                onClick={() => setPortfolioLightboxIndex(null)}
-                onTouchStart={handleTouchStart}
-                onTouchEnd={handleTouchEnd(
-                  () => setPortfolioLightboxIndex((prev) => (prev < filteredPortfolio.length - 1 ? prev + 1 : 0)),
-                  () => setPortfolioLightboxIndex((prev) => (prev > 0 ? prev - 1 : filteredPortfolio.length - 1))
-                )}
-              >
-                <button
-                  onClick={() => setPortfolioLightboxIndex(null)}
-                  className="absolute top-4 right-4 z-30 bg-white/10 hover:bg-white/25 text-white w-11 h-11 flex items-center justify-center rounded-full backdrop-blur-md transition-all text-xl cursor-pointer"
-                  title="Close (Esc)"
-                >
-                  ✕
-                </button>
-
-                {filteredPortfolio.length > 1 && (
-                  <>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        setPortfolioLightboxIndex((prev) => (prev > 0 ? prev - 1 : filteredPortfolio.length - 1))
-                      }}
-                      className="absolute left-2 md:left-6 top-1/2 -translate-y-1/2 z-30 bg-white/10 hover:bg-white/30 text-white w-12 h-12 md:w-14 md:h-14 flex items-center justify-center rounded-full backdrop-blur-md transition-all text-2xl md:text-3xl cursor-pointer"
-                      title="Previous"
-                    >
-                      ‹
-                    </button>
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        setPortfolioLightboxIndex((prev) => (prev < filteredPortfolio.length - 1 ? prev + 1 : 0))
-                      }}
-                      className="absolute right-2 md:right-6 top-1/2 -translate-y-1/2 z-30 bg-white/10 hover:bg-white/30 text-white w-12 h-12 md:w-14 md:h-14 flex items-center justify-center rounded-full backdrop-blur-md transition-all text-2xl md:text-3xl cursor-pointer"
-                      title="Next"
-                    >
-                      ›
-                    </button>
-                  </>
-                )}
-
-                <div
-                  className="relative flex flex-col items-center justify-center max-w-full max-h-full"
-                  onClick={(e) => e.stopPropagation()}
-                >
-                  <img
-                    src={urlFor(filteredPortfolio[portfolioLightboxIndex].image).width(2000).auto('format').fit('max').quality(85).url()}
-                    alt=""
-                    className="max-h-[94vh] max-w-[96vw] w-auto h-auto object-contain rounded-sm shadow-2xl transition-opacity duration-150"
-                    decoding="async"
-                    loading="eager"
-                  />
-                  {(filteredPortfolio[portfolioLightboxIndex].title || filteredPortfolio[portfolioLightboxIndex].caption) && (
-                    <div className="text-center mt-3 space-y-1">
-                      {filteredPortfolio[portfolioLightboxIndex].title && (
-                        <p className="text-white/90 text-sm font-light tracking-wide">
-                          {filteredPortfolio[portfolioLightboxIndex].title}
-                        </p>
-                      )}
-                      {filteredPortfolio[portfolioLightboxIndex].caption && (
-                        <p className="text-white/70 text-xs font-light">
-                          {filteredPortfolio[portfolioLightboxIndex].caption}
-                        </p>
-                      )}
-                    </div>
-                  )}
-                </div>
-
-                {filteredPortfolio.length > 1 && (
-                  <div
-                    className="absolute bottom-4 left-1/2 -translate-x-1/2 z-30 bg-black/60 backdrop-blur-md px-4 py-1.5 rounded-full text-white/90 text-xs font-light tracking-widest uppercase"
-                    onClick={(e) => e.stopPropagation()}
-                  >
-                    {portfolioLightboxIndex + 1} / {filteredPortfolio.length}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+        {/* ── TRAVEL PAGE ───────────────────────────────────────────────── */}
+        <Route path="/travel" element={
+          <PhotoGalleryPage
+            title={travelPage?.title || 'Travel Photography'}
+            subtitle={travelPage?.subtitle || 'Moments, landscapes, and stories captured along the way.'}
+            items={filteredTravel}
+            filters={[
+              { id: 'all', label: 'All Travel' },
+              ...(travel.some(p => p.category?.toLowerCase() === 'digital') ? [{ id: 'digital', label: 'Digital' }] : []),
+              ...(travel.some(p => p.category?.toLowerCase() === '35mm' || p.category?.toLowerCase().includes('35mm')) ? [{ id: '35mm', label: '35mm Film' }] : []),
+              ...(travel.some(p => p.category?.toLowerCase() === '120' || p.category?.toLowerCase().includes('120')) ? [{ id: '120', label: '120 Medium Format' }] : []),
+              ...(travel.some(p => p.category?.toLowerCase() === 'landscape') ? [{ id: 'landscape', label: 'Landscape' }] : []),
+              ...(travel.some(p => p.category?.toLowerCase() === 'street') ? [{ id: 'street', label: 'Street' }] : []),
+              ...(travel.some(p => p.category?.toLowerCase() === 'travel') && travel.some(p => p.category?.toLowerCase() !== 'travel') ? [{ id: 'travel', label: 'General Travel' }] : []),
+            ]}
+            activeFilter={activeTravelFilter}
+            onSelectFilter={filterTravel}
+            emptyMessage="No travel photos in this category yet."
+            imageAltFallback="Travel photography"
+            onTouchStart={handleTouchStart}
+            makeTouchEnd={handleTouchEnd}
+          />
         } />
 
         {/* ── CLIENTS PAGE (PIXIESET STYLE) ────────────────────────────── */}
